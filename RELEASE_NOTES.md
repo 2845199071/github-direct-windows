@@ -1,6 +1,10 @@
-# GitHubDirect v1.0.1
+# GitHubDirect v1.0.2
 
 面向 Windows 10/11 的 GitHub 域名解析优选与多线程下载工具。
+
+## v1.0.2 修复
+
+- **托盘菜单文字可读性**：限定全局深色样式作用域，托盘右键菜单改由 Windows 系统调色板绘制，修复深色模式下菜单文字发暗、几乎看不清的问题。
 
 ## v1.0.1 新增
 
@@ -18,7 +22,7 @@
 
 ## 使用
 
-1. 下载 `GitHubDirect-v1.0.0-win64.zip` 并解压（保持 `GitHubDirect.exe` 与 `_internal` 同目录）。
+1. 下载 `GitHubDirect-v1.0.2-win64.zip` 并解压（保持 `GitHubDirect.exe` 与 `_internal` 同目录）。
 2. 双击 `GitHubDirect.exe`；点「一键加速」时可弹出 UAC，确认后写入 hosts（或右键以管理员身份运行）。
 3. 浏览器新开标签页/重启后访问 GitHub；不需要时点「停止加速」撤销 hosts 修改。
 

@@ -21,10 +21,15 @@ ERR_BG = "#fdecec"
 SEL_BG = "#e8f0fe"
 
 QSS = f"""
-* {{
+QMainWindow, QDialog, QMainWindow *, QDialog * {{
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
     font-size: 13px;
     color: {TEXT};
+}}
+/* 托盘/右键菜单交给 Windows 系统调色板绘制，避免全局文字色污染导致深色主题下看不清 */
+QMenu, QMenu * {{
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 13px;
 }}
 QMainWindow, QDialog {{
     background: {BG};

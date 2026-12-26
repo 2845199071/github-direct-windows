@@ -86,7 +86,7 @@ build_exe.cmd                       :: 打包到 dist\GitHubDirect\
 
 ## 下载预编译版
 
-从 [Releases](https://github.com/2845199071/github-direct-windows/releases/latest) 下载最新版 `GitHubDirect-v1.0.1-win64.zip`，解压后双击 `GitHubDirect.exe`。`_internal` 文件夹必须与 exe 在同一目录。
+从 [Releases](https://github.com/2845199071/github-direct-windows/releases/latest) 下载最新版 `GitHubDirect-v1.0.2-win64.zip`，解压后双击 `GitHubDirect.exe`。`_internal` 文件夹必须与 exe 在同一目录。
 
 ## 数据与隐私
 
