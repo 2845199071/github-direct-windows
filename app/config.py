@@ -16,7 +16,7 @@ from pathlib import Path
 APP_NAME = "GitHub直连"
 APP_ID = "GitHubDirect"
 APP_EXE = "GitHubDirect"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 _log = logging.getLogger(__name__)
 

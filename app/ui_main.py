@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -24,19 +25,22 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStyle,
+    QSystemTrayIcon,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from app import hosts_manager, ip_probe, netcore, url_parser
+from app import hosts_manager, ip_probe, netcore, uninstaller, url_parser
 from app.config import APP_NAME, APP_VERSION, data_dir, resource_path, settings
 from app.downloader import DownloadTask, fmt_bytes, fmt_eta, fmt_speed
 from app.url_parser import Asset, ResolveError, ResolveResult
@@ -377,8 +381,13 @@ class MainWindow(QMainWindow):
         self._kept_domains: set[str] = set()
         self._rows: dict[str, int] = {}
         self._summary_mode = "idle"
+        self._quitting = False
+        self._uninstall_pending = False
+        self.tray: QSystemTrayIcon | None = None
+        self._tray_available = False
 
         self._build_ui()
+        self._build_tray()
         self._load_state()
 
         # 启动后台诊断（现状 + 系统 DNS）与线路健康守护
@@ -524,7 +533,74 @@ class MainWindow(QMainWindow):
         ver = QLabel(f"v{APP_VERSION}")
         ver.setObjectName("Hint")
         footer.addWidget(ver)
+        self.btn_uninstall = QPushButton("卸载程序")
+        self.btn_uninstall.setObjectName("Danger")
+        self.btn_uninstall.setFixedHeight(28)
+        self.btn_uninstall.setToolTip("停止加速并删除本程序文件（需二次确认）")
+        self.btn_uninstall.setEnabled(uninstaller.installed_app_dir() is not None)
+        self.btn_uninstall.clicked.connect(self._on_uninstall_clicked)
+        footer.addWidget(self.btn_uninstall)
         body.addLayout(footer)
+
+    def _build_tray(self) -> None:
+        """系统托盘图标（任务栏右下角通知区域），关闭窗口后驻留后台。"""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray_available = False
+            return
+        icon_file = resource_path("resources/app.ico")
+        icon = QIcon(str(icon_file)) if icon_file.exists() else self.style().standardIcon(QStyle.SP_ComputerIcon)
+        self.tray = QSystemTrayIcon(icon, self)
+        self.tray.setToolTip(f"{APP_NAME} {APP_VERSION}")
+        menu = QMenu()
+        act_show = menu.addAction("显示主界面")
+        act_show.triggered.connect(self._show_from_tray)
+        self._tray_accel = menu.addAction("一键加速 / 重新优选")
+        self._tray_accel.triggered.connect(self._on_tray_accel)
+        self._tray_restore = menu.addAction("停止加速")
+        self._tray_restore.triggered.connect(self._on_tray_restore)
+        menu.addSeparator()
+        self._tray_uninstall = menu.addAction("卸载程序…")
+        self._tray_uninstall.triggered.connect(self._on_uninstall_clicked)
+        self._tray_uninstall.setEnabled(uninstaller.installed_app_dir() is not None)
+        act_quit = menu.addAction("退出（保留加速）")
+        act_quit.triggered.connect(self._quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+        self._tray_available = True
+
+    def _update_tray_state(self, text: str) -> None:
+        self.tray.setToolTip(f"{APP_NAME} {APP_VERSION}\n{text}")
+        if getattr(self, "_tray_restore", None) is not None:
+            self._tray_restore.setEnabled(bool(hosts_manager.current_mapping()) or hosts_manager.has_managed_block())
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_accel(self) -> None:
+        self._show_from_tray()
+        self._on_accel_clicked()
+
+    def _on_tray_restore(self) -> None:
+        self._on_restore_clicked()
+
+    def _quit_app(self) -> None:
+        """真正退出，保留 hosts 加速（与卸载区分）。"""
+        self._quitting = True
+        self._health_timer.stop()
+        self._done_timer.stop()
+        for c in self.cards.values():
+            if c.task.active:
+                c.task.pause()
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
 
     def _build_accel_card(self) -> QFrame:
         card = QFrame()
@@ -661,6 +737,8 @@ class MainWindow(QMainWindow):
         self.chip.setText(text)
         self.chip.setObjectName(obj)
         self._restyle(self.chip)
+        if self.tray is not None:
+            self._update_tray_state(text)
 
     # ---------- 后台线程工具 ----------
 
@@ -965,6 +1043,9 @@ class MainWindow(QMainWindow):
             self._summary_mode = "idle"
             self._recover_note = ""
             if ok:
+                if self._uninstall_pending:
+                    self._finish_uninstall()
+                    return
                 self._health_fails = 0
                 for dom in ip_probe.CORE_DOMAINS:
                     cur = self.table.item(self._rows[dom], 2).text()
@@ -976,6 +1057,7 @@ class MainWindow(QMainWindow):
                 self._set_chip("未加速", "Chip")
                 self._spawn(self._diagnose_thread, "diagnose")
             else:
+                self._uninstall_pending = False
                 self.btn_restore.setEnabled(bool(mapping) or hosts_manager.has_managed_block())
                 self._set_summary(f"停止加速失败：{msg}", "SummaryWarn")
 
@@ -1176,11 +1258,78 @@ class MainWindow(QMainWindow):
 
     # ---------- 关闭 ----------
 
+    def _on_uninstall_clicked(self) -> None:
+        """二次确认后：先停止加速并恢复 hosts，再启动独立清理脚本删除自身文件。"""
+        app_dir = uninstaller.installed_app_dir()
+        if app_dir is None:
+            QMessageBox.information(
+                self, "仅打包版支持",
+                "当前是源码运行模式，不能自动删除开发目录。\n请使用打包后的 exe 执行卸载。",
+            )
+            return
+        if self._probing or self._hosts_busy or self._uninstall_pending:
+            QMessageBox.information(self, "请稍候", "正在进行加速或 hosts 操作，请完成后再卸载。")
+            return
+        data = data_dir()
+        box = QMessageBox(QMessageBox.Warning, "确认卸载 GitHub直连", "", parent=self)
+        box.setInformativeText(
+            "卸载将执行以下操作：\n"
+            "1. 停止加速，移除 hosts 中的加速记录并恢复系统默认解析；\n"
+            f"2. 删除程序目录：{app_dir}\n"
+            f"3. 删除配置与缓存目录：{data}\n\n"
+            "此操作不可恢复，确认继续吗？"
+        )
+        btn_ok = box.addButton("确认卸载", QMessageBox.DestructiveRole)
+        btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        if box.clickedButton() is not btn_ok:
+            return
+        if hosts_manager.current_mapping() or hosts_manager.has_managed_block():
+            self._uninstall_pending = True
+            self._apply_hosts_async({}, "restore")
+        else:
+            self._finish_uninstall()
+
+    def _finish_uninstall(self) -> None:
+        self._uninstall_pending = False
+        try:
+            uninstaller.launch_cleanup()
+        except Exception as exc:
+            QMessageBox.warning(self, "卸载失败", f"无法启动清理程序：{exc}")
+            return
+        self._quitting = True
+        self._health_timer.stop()
+        self._done_timer.stop()
+        for c in self.cards.values():
+            if c.task.active:
+                c.task.pause()
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
+
     def closeEvent(self, event) -> None:  # noqa: N802
-        active = [t for t in (c.task for c in self.cards.values()) if t.active]
-        for t in active:
-            t.pause()
-        deadline = time.time() + 1.6
-        while time.time() < deadline and any(t.active for t in active):
-            time.sleep(0.05)
-        super().closeEvent(event)
+        if self._quitting or not self._tray_available:
+            active = [t for t in (c.task for c in self.cards.values()) if t.active]
+            for t in active:
+                t.pause()
+            deadline = time.time() + 1.6
+            while time.time() < deadline and any(t.active for t in active):
+                time.sleep(0.05)
+            if self.tray is not None:
+                self.tray.hide()
+            super().closeEvent(event)
+            return
+        # 关闭窗口 = 隐藏到系统托盘，后台继续守护与下载
+        event.ignore()
+        self.hide()
+        if self.tray is not None:
+            try:
+                self.tray.showMessage(
+                    f"{APP_NAME} 已转入后台",
+                    "加速与线路守护继续运行。若任务栏右下角未看到图标，请点「^」把本程序设为始终显示。",
+                    QSystemTrayIcon.Information,
+                    4500,
+                )
+            except Exception:
+                pass

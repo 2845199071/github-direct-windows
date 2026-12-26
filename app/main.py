@@ -129,6 +129,7 @@ def _run_gui() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
+    app.setQuitOnLastWindowClosed(False)  # 关闭窗口后驻留系统托盘
     icon_file = resource_path("resources/app.ico")
     if icon_file.exists():
         app.setWindowIcon(QIcon(str(icon_file)))

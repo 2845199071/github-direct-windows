@@ -18,8 +18,11 @@ from pathlib import Path
 from PIL import ImageGrab
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from app.config import APP_NAME, APP_VERSION  # noqa: E402
+
 EXE = ROOT / "dist" / "GitHubDirect" / "GitHubDirect.exe"
-TITLE = "GitHub直连 1.0.0"
+TITLE = f"{APP_NAME} {APP_VERSION}"
 
 
 def find_window(title: str) -> int:
@@ -97,9 +100,10 @@ def main() -> int:
         extrema = img.getextrema()
         print("screenshot:", out, img.size, "extrema:", extrema)
         ok_gui = w > 600 and extrema[0][1] > 100  # 非全黑
-        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        # 关闭窗口现会隐藏到托盘继续后台运行，此处直接结束进程用于验证
+        proc.terminate()
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             proc.kill()
     else:
