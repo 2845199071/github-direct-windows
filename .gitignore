@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller intermediate / build artifacts (contain local build paths)
+build/GitHubDirect/
+dist/
+*.spec.bak
+
+# Test / UI screenshot output
+tools/shots/
+tools/_dl_tmp/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
