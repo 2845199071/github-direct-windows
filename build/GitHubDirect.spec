@@ -36,7 +36,7 @@ a = Analysis(
     ],
     hiddenimports=[
         "app", "app.config", "app.theme", "app.ui_main", "app.netcore",
-        "app.ip_probe", "app.hosts_manager", "app.url_parser", "app.downloader",
+        "app.ip_probe", "app.hosts_manager", "app.url_parser", "app.downloader", "app.latency",
     ],
     hookspath=[],
     hooksconfig={},

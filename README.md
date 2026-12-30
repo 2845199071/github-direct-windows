@@ -18,6 +18,7 @@
 - **线路健康守护（自动切换）**：加速开启期间每 30 秒检查 hosts 里的 github.com 线路；连续 2 次失效会自动重新优选并更新 hosts（未以管理员运行时会弹一次 UAC），浏览器无需手动处理。
 - **写入前先备份**：`%LOCALAPPDATA%\GitHubDirect\hosts_backups\` 最多保留最近 10 份。
 - **一键恢复**：只移除本程序的区块并刷新 DNS 缓存。
+- **网站测速（加速前后对比）**：随时测量访问各网站的延迟（含 DNS / TCP / TLS / 首字节耗时分解，悬停查看）；点「一键加速」自动先测加速前基准，hosts 生效后自动测加速后并显示降低多少 ms / 百分比；支持输入任意自定义网址单独测速，加速前、停止加速后也能随时手动点「测速」。
 - **下载**：支持粘贴以下任意形式
   - `owner/repo` 或 `https://github.com/owner/repo`（自动列出最新 Release 附件 + 源码 ZIP 供勾选）
   - `https://github.com/owner/repo/releases/tag/vX.Y.Z`（列出该版本附件）
@@ -51,6 +52,7 @@ GitHubDirect/
 │  ├─ theme.py           界面样式
 │  ├─ netcore.py         直连 TLS（固定 IP + 保留 SNI/证书校验）、重定向、DoH
 │  ├─ ip_probe.py        候选 IP 收集（官方 meta / DoH / 系统 DNS）、测速探测、缓存
+│  ├─ latency.py         网站访问延迟测量（DNS/TCP/TLS/首字节分解，加速前后对比）
 │  ├─ hosts_manager.py   hosts 受管区块读写、备份、恢复、提权、刷新 DNS
 │  ├─ url_parser.py      GitHub 链接解析与 API 查询
 │  ├─ downloader.py      多线程分段下载引擎（Range / 断点续传 / 失败自愈）
@@ -86,7 +88,7 @@ build_exe.cmd                       :: 打包到 dist\GitHubDirect\
 
 ## 下载预编译版
 
-从 [Releases](https://github.com/2845199071/github-direct-windows/releases/latest) 下载最新版 `GitHubDirect-v1.0.2-win64.zip`，解压后双击 `GitHubDirect.exe`。`_internal` 文件夹必须与 exe 在同一目录。
+从 [Releases](https://github.com/2845199071/github-direct-windows/releases/latest) 下载最新版 `GitHubDirect-v1.0.3-win64.zip`，解压后双击 `GitHubDirect.exe`。`_internal` 文件夹必须与 exe 在同一目录。
 
 ## 数据与隐私
 

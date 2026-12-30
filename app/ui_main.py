@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import hosts_manager, ip_probe, netcore, uninstaller, url_parser
+from app import hosts_manager, ip_probe, latency, netcore, uninstaller, url_parser
 from app.config import APP_NAME, APP_VERSION, data_dir, resource_path, settings
 from app.downloader import DownloadTask, fmt_bytes, fmt_eta, fmt_speed
 from app.url_parser import Asset, ResolveError, ResolveResult
@@ -91,6 +91,8 @@ class Signals(QObject):
     task_updated = Signal(object)             # DownloadTask
     health_done = Signal(str, object)         # ip, ProbeResult（hosts 线路健康检查结果）
     auto_recover_done = Signal(object)        # DomainOutcome（重新优选 github.com 结果）
+    speed_done = Signal(str, object)          # phase(before/after), list[latency.PingResult]
+    speed_status = Signal(str)                # 测速进度提示文本
 
 
 # ---------------- 附件选择对话框 ----------------
@@ -339,8 +341,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
-        self.resize(1060, 800)
-        self.setMinimumSize(940, 720)
+        self.resize(1080, 960)
+        self.setMinimumSize(960, 780)
         icon_file = resource_path("resources/app.ico")
         if icon_file.exists():
             self.setWindowIcon(QIcon(str(icon_file)))
@@ -354,6 +356,8 @@ class MainWindow(QMainWindow):
         self.signals.task_updated.connect(self._on_task_update)
         self.signals.health_done.connect(self._on_health_done)
         self.signals.auto_recover_done.connect(self._on_auto_recover_done)
+        self.signals.speed_done.connect(self._on_speed_done)
+        self.signals.speed_status.connect(self._on_speed_status)
 
         # 线路健康守护：hosts 里的优选 IP 常会过一段时间失效，定时检查并自动切换
         self._health_busy = False
@@ -385,6 +389,16 @@ class MainWindow(QMainWindow):
         self._uninstall_pending = False
         self.tray: QSystemTrayIcon | None = None
         self._tray_available = False
+
+        # 网站测速状态
+        self._speed_before: dict[str, latency.PingResult] = {}
+        self._speed_after: dict[str, latency.PingResult] = {}
+        self._speed_labels: dict[str, str] = {}
+        self._speed_rows: dict[str, int] = {}
+        self._speed_order: list[str] = []
+        self._speed_busy = False
+        self._speed_before_ts = 0.0
+        self._auto_speed_after = False
 
         self._build_ui()
         self._build_tray()
@@ -431,16 +445,22 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.chip)
         root.addWidget(header)
 
-        body = QVBoxLayout()
+        body_host = QWidget()
+        body = QVBoxLayout(body_host)
         body.setContentsMargins(18, 14, 18, 10)
         body.setSpacing(12)
-        root.addLayout(body, 1)
+        body_scroll = QScrollArea()
+        body_scroll.setWidgetResizable(True)
+        body_scroll.setWidget(body_host)
+        root.addWidget(body_scroll, 1)
 
         body.addWidget(self._build_accel_card())
+        body.addWidget(self._build_speed_card())
 
         # ---- 下载卡片 ----
         card2 = QFrame()
         card2.setObjectName("Card")
+        card2.setMinimumHeight(250)
         c2 = QVBoxLayout(card2)
         c2.setContentsMargins(16, 14, 16, 14)
         c2.setSpacing(10)
@@ -666,6 +686,256 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.table)
         return card
 
+    # ---------- 网站测速 ----------
+
+    def _build_speed_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        t = QLabel("网站测速")
+        t.setObjectName("CardTitle")
+        top.addWidget(t)
+        d = QLabel("测访问网站的真实延迟（DNS/TCP/TLS/响应），加速前后自动对比")
+        d.setObjectName("CardDesc")
+        top.addWidget(d)
+        top.addStretch(1)
+        self.btn_speed = QPushButton("测速")
+        self.btn_speed.setFixedHeight(32)
+        self.btn_speed.setMinimumWidth(96)
+        self.btn_speed.setToolTip("未开启加速时测「加速前」；开启加速后测「加速后」并自动与加速前对比")
+        self.btn_speed.clicked.connect(self._on_speed_clicked)
+        top.addWidget(self.btn_speed)
+        lay.addLayout(top)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.speed_input = QLineEdit()
+        self.speed_input.setPlaceholderText("可选：测其它网站（域名或网址，如 https://www.baidu.com），留空只测上方 GitHub 域名")
+        self.speed_input.returnPressed.connect(self._on_speed_clicked)
+        row.addWidget(self.speed_input, 1)
+        btn_clear = QPushButton("清空对比")
+        btn_clear.setObjectName("Small")
+        btn_clear.setFixedHeight(28)
+        btn_clear.clicked.connect(self._clear_speed)
+        row.addWidget(btn_clear)
+        lay.addLayout(row)
+
+        self.speed_summary = QLabel("尚未测速 · 点「一键加速」会先测加速前、再测加速后并自动对比")
+        self.speed_summary.setObjectName("Summary")
+        self.speed_summary.setWordWrap(True)
+        lay.addWidget(self.speed_summary)
+
+        self.speed_table = QTableWidget(0, 5)
+        self.speed_table.setHorizontalHeaderLabels(["域名 / 网站", "加速前", "加速后", "变化", "状态 / 连接耗时"])
+        self.speed_table.verticalHeader().setVisible(False)
+        self.speed_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.speed_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.speed_table.setFocusPolicy(Qt.NoFocus)
+        self.speed_table.setShowGrid(False)
+        self.speed_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        hh = self.speed_table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col, w in ((1, 100), (2, 100), (3, 150), (4, 175)):
+            hh.setSectionResizeMode(col, QHeaderView.Fixed)
+            self.speed_table.setColumnWidth(col, w)
+        hh.setHighlightSections(False)
+        for dom in ip_probe.CORE_DOMAINS:
+            key, _, _, _, _ = latency.normalize(dom)
+            self._ensure_speed_row(key, dom)
+        self._fit_speed_table()
+        lay.addWidget(self.speed_table)
+        return card
+
+    def _ensure_speed_row(self, key: str, label: str) -> int:
+        row = self._speed_rows.get(key)
+        if row is not None:
+            return row
+        row = self.speed_table.rowCount()
+        self.speed_table.insertRow(row)
+        self.speed_table.setRowHeight(row, 26)
+        item = QTableWidgetItem(label)
+        item.setToolTip(label)
+        self.speed_table.setItem(row, 0, item)
+        for col in range(1, 5):
+            self.speed_table.setItem(row, col, QTableWidgetItem("—"))
+        self._speed_rows[key] = row
+        self._speed_labels[key] = label
+        self._speed_order.append(key)
+        self._fit_speed_table()
+        return row
+
+    def _fit_speed_table(self) -> None:
+        visible_rows = min(max(len(self._speed_rows), 1), 9)
+        vscroll = Qt.ScrollBarAsNeeded if len(self._speed_rows) > 9 else Qt.ScrollBarAlwaysOff
+        self.speed_table.setVerticalScrollBarPolicy(vscroll)
+        self.speed_table.setFixedHeight(34 + visible_rows * 26 + 4)
+
+    @staticmethod
+    def _fmt_ms(val: float) -> str:
+        return f"{val:.0f} ms"
+
+    def _cell_result(self, r: latency.PingResult | None) -> QTableWidgetItem:
+        if r is None:
+            return QTableWidgetItem("—")
+        if not r.ok:
+            it = QTableWidgetItem("失败")
+            it.setForeground(QColor("#dc2626"))
+        else:
+            it = QTableWidgetItem(self._fmt_ms(r.total_ms))
+            it.setForeground(QColor("#1f2430"))
+        tip = (
+            f"网址：{r.url}\n实际 IP：{r.ip or '—'}（{r.status}）\n"
+            f"DNS：{r.dns_ms:.0f} ms · TCP：{r.tcp_ms:.0f} ms · TLS：{r.tls_ms:.0f} ms · 首字节：{r.ttfb_ms:.0f} ms\n"
+            f"访问总延迟：{r.total_ms:.0f} ms" + (f"\n错误：{r.error}" if r.error else "")
+        )
+        it.setToolTip(tip)
+        return it
+
+    def _refresh_speed_row(self, key: str) -> None:
+        row = self._speed_rows.get(key)
+        if row is None:
+            return
+        b = self._speed_before.get(key)
+        a = self._speed_after.get(key)
+        self.speed_table.setItem(row, 1, self._cell_result(b))
+        self.speed_table.setItem(row, 2, self._cell_result(a))
+
+        diff_it = QTableWidgetItem("—")
+        if b and a and b.ok and a.ok and b.total_ms > 0:
+            diff = a.total_ms - b.total_ms
+            pct = diff / b.total_ms * 100
+            if diff < -5:
+                diff_it = QTableWidgetItem(f"↓ {abs(diff):.0f} ms（快 {abs(pct):.0f}%）")
+                diff_it.setForeground(QColor("#16a34a"))
+            elif diff > 5:
+                diff_it = QTableWidgetItem(f"↑ {diff:.0f} ms（慢 {pct:.0f}%）")
+                diff_it.setForeground(QColor("#d97706"))
+            else:
+                diff_it = QTableWidgetItem("基本持平")
+                diff_it.setForeground(QColor("#6b7280"))
+        self.speed_table.setItem(row, 3, diff_it)
+
+        cur = a or b
+        if cur is None:
+            st = QTableWidgetItem("—")
+        elif cur.ok:
+            conn_ms = cur.tcp_ms + cur.tls_ms
+            st = QTableWidgetItem(f"{cur.status} · 连接 {conn_ms:.0f} ms")
+            st.setForeground(QColor("#16a34a") if cur.status < 400 else QColor("#6b7280"))
+            st.setToolTip(f"HTTP {cur.status}，IP {cur.ip}（状态码 4xx 也代表网络已连通）")
+        else:
+            st = QTableWidgetItem(cur.error or "失败")
+            st.setForeground(QColor("#dc2626"))
+        self.speed_table.setItem(row, 4, st)
+
+    def _refresh_speed_summary(self) -> None:
+        pairs = [
+            (self._speed_before[k], self._speed_after[k])
+            for k in self._speed_order
+            if k in self._speed_before and k in self._speed_after
+            and self._speed_before[k].ok and self._speed_after[k].ok
+        ]
+        if pairs:
+            avg_b = sum(b.total_ms for b, _ in pairs) / len(pairs)
+            avg_a = sum(a.total_ms for _, a in pairs) / len(pairs)
+            diff = avg_b - avg_a
+            if diff > 0:
+                txt = f"对比（{len(pairs)} 个域名）：加速前平均 {avg_b:.0f} ms → 加速后平均 {avg_a:.0f} ms，平均降低 {diff:.0f} ms（快 {diff / avg_b * 100:.0f}%）"
+                obj = "SummaryOk"
+            else:
+                txt = f"对比（{len(pairs)} 个域名）：加速前平均 {avg_b:.0f} ms → 加速后平均 {avg_a:.0f} ms（当前线路未变慢或略慢 {abs(diff):.0f} ms）"
+                obj = "Summary"
+            self.speed_summary.setText(txt)
+            self.speed_summary.setObjectName(obj)
+            self._restyle(self.speed_summary)
+            return
+        vals = list(self._speed_before.values())
+        tag = "加速前"
+        if not vals:
+            vals = list(self._speed_after.values())
+            tag = "加速后"
+        ok_vals = [v for v in vals if v.ok]
+        if ok_vals:
+            avg = sum(v.total_ms for v in ok_vals) / len(ok_vals)
+            self.speed_summary.setText(f"{tag}测速完成：{len(ok_vals)}/{len(vals)} 个网站可连通，平均延迟 {avg:.0f} ms")
+        else:
+            self.speed_summary.setText(f"{tag}测速完成：本次未测到可用连接，请检查网络后再试")
+        self.speed_summary.setObjectName("Summary")
+        self._restyle(self.speed_summary)
+
+    def _clear_speed(self) -> None:
+        self._speed_before.clear()
+        self._speed_after.clear()
+        self._speed_before_ts = 0.0
+        for key in list(self._speed_rows):
+            self._refresh_speed_row(key)
+        self.speed_summary.setText("已清空测速记录 · 点「测速」手动测量，或点「一键加速」自动对比")
+        self.speed_summary.setObjectName("Summary")
+        self._restyle(self.speed_summary)
+
+    def _on_speed_clicked(self) -> None:
+        if self._speed_busy:
+            return
+        if self._probing or self._hosts_busy:
+            QMessageBox.information(self, "请稍候", "加速/写入 hosts 正在进行中，完成后即可测速。")
+            return
+        phase = "after" if hosts_manager.current_mapping() else "before"
+        self._start_speed_test(phase, include_custom=True)
+
+    def _start_speed_test(self, phase: str, include_custom: bool = True) -> None:
+        if self._speed_busy:
+            return
+        targets = list(ip_probe.CORE_DOMAINS)
+        if include_custom:
+            extra = self.speed_input.text().strip()
+            if extra:
+                k, lbl, host, _, _ = latency.normalize(extra)
+                if not host:
+                    QMessageBox.warning(self, "网址无效", f"无法识别网站地址：{extra}")
+                    return
+                self._ensure_speed_row(k, lbl)
+                if k not in [latency.normalize(t)[0] for t in targets]:
+                    targets.append(extra)
+        self._speed_busy = True
+        self.btn_speed.setEnabled(False)
+        self.btn_speed.setText("测速中…")
+        tip = "正在测量加速后延迟…" if phase == "after" else "正在测量当前（加速前）网站延迟…"
+        self.speed_summary.setText(tip + "（并发测量，约 5 秒内完成）")
+        self.speed_summary.setObjectName("Summary")
+        self._restyle(self.speed_summary)
+        self._spawn(lambda: self._speed_worker(phase, targets), "speedtest")
+
+    def _speed_worker(self, phase: str, targets: list[str]) -> None:
+        try:
+            results = latency.measure_many(targets, timeout=6.0)
+        except Exception as exc:
+            _log.warning("测速异常: %s", exc)
+            results = []
+        self.signals.speed_done.emit(phase, results)
+
+    def _on_speed_status(self, text: str) -> None:
+        self.speed_summary.setText(text)
+        self.speed_summary.setObjectName("Summary")
+        self._restyle(self.speed_summary)
+
+    def _on_speed_done(self, phase: str, results: list) -> None:
+        self._speed_busy = False
+        self.btn_speed.setEnabled(True)
+        self.btn_speed.setText("测速")
+        store = self._speed_before if phase == "before" else self._speed_after
+        for r in results:
+            store[r.key] = r
+            self._ensure_speed_row(r.key, r.label)
+            self._refresh_speed_row(r.key)
+        if phase == "before":
+            self._speed_before_ts = time.time()
+        self._refresh_speed_summary()
+
     # ---------- 状态初始化 ----------
 
     def _load_state(self) -> None:
@@ -821,6 +1091,7 @@ class MainWindow(QMainWindow):
             return
         self._health_fails = 0
         self._probing = True
+        self._auto_speed_after = True  # 手动开启加速：测加速前基准 → 优选写 hosts → 自动测加速后对比
         self._summary_mode = "probing"
         self.btn_accel.setEnabled(False)
         self.btn_accel.setText("正在优选…")
@@ -829,6 +1100,14 @@ class MainWindow(QMainWindow):
         self._spawn(self._accel_thread, "accel")
 
     def _accel_thread(self) -> None:
+        # 必须在写 hosts 之前测加速前基准，否则系统解析已被 hosts 改变
+        if time.time() - self._speed_before_ts > 120:
+            self.signals.speed_status.emit("正在测量加速前延迟基准（随后开始优选 IP）…")
+            try:
+                rs = latency.measure_many(list(ip_probe.CORE_DOMAINS), timeout=5.0)
+                self.signals.speed_done.emit("before", rs)
+            except Exception as exc:
+                _log.warning("加速前测速失败: %s", exc)
         outcomes: dict = {}
         domains = list(ip_probe.CORE_DOMAINS)
         lock = threading.Lock()
@@ -994,6 +1273,8 @@ class MainWindow(QMainWindow):
         if action == "apply":
             self._finish_accel()
             if ok:
+                do_speed_after = self._auto_speed_after and not self._recover_note
+                self._auto_speed_after = False
                 for dom in ip_probe.CORE_DOMAINS:
                     if dom in mapping:
                         oc = self._outcomes.get(dom)
@@ -1024,7 +1305,10 @@ class MainWindow(QMainWindow):
                         "SummaryOk",
                     )
                 self._set_chip("已加速 · hosts 生效中", "ChipOk")
+                if do_speed_after and not self._speed_busy:
+                    self._start_speed_test("after", include_custom=False)
             else:
+                self._auto_speed_after = False
                 self._recover_note = ""
                 self._summary_mode = "idle"
                 self._set_summary(f"未能写入 hosts：{msg}", "SummaryWarn")
@@ -1040,6 +1324,7 @@ class MainWindow(QMainWindow):
                     "提示：即使不写 hosts，本程序里的下载也已经按优选 IP 直连。",
                 )
         elif action == "restore":
+            self._auto_speed_after = False
             self._summary_mode = "idle"
             self._recover_note = ""
             if ok:

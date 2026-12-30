@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import downloader, hosts_manager, ip_probe, netcore, url_parser  # noqa: E402
+from app import downloader, hosts_manager, ip_probe, latency, netcore, url_parser  # noqa: E402
 
 PASS, FAIL = [], []
 
@@ -285,12 +285,52 @@ def test_local_download() -> None:
         srv.server_close()
 
 
+def test_latency_local() -> None:
+    """本地 HTTP 服务确定性验证延迟测量：正常响应计时、连接失败归类、key 一致性。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    print("== 延迟测量（本地服务，确定性） ==")
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            time.sleep(0.15)
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = srv.server_address[1]
+        url = f"http://127.0.0.1:{port}/slow"
+        key, _, host, _, _ = latency.normalize(url)
+        check("latency.normalize key 一致", key == url and host == "127.0.0.1")
+        r = latency.measure(url, timeout=3.0)
+        check("延迟测量成功且计时合理", r.ok and r.status == 200 and r.total_ms >= 140 and r.ip == "127.0.0.1",
+              f"total={r.total_ms:.0f}ms tcp={r.tcp_ms:.0f}ms ttfb={r.ttfb_ms:.0f}ms")
+        r2 = latency.measure("http://127.0.0.1:1/", timeout=2.0)
+        check("连接失败正确归类", not r2.ok and bool(r2.error), r2.error)
+        many = latency.measure_many([url, url], timeout=3.0)
+        check("并发测速保持数量与顺序", len(many) == 2 and all(m.ok for m in many))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def main() -> int:
     offline = "--offline" in sys.argv
     test_hosts_logic()
     test_parse_logic()
     test_download_logic()
     test_local_download()
+    test_latency_local()
     if not offline:
         try:
             test_network()

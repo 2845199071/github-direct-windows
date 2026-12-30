@@ -1,6 +1,13 @@
-# GitHubDirect v1.0.2
+# GitHubDirect v1.0.3
 
 面向 Windows 10/11 的 GitHub 域名解析优选与多线程下载工具。
+
+## v1.0.3 新增
+
+- **网站测速与加速前后对比**：新增「网站测速」面板，可随时测量访问 GitHub 各域名的真实延迟（悬停查看 DNS/TCP/TLS/首字节耗时分解与实际连接 IP）。
+  - 未加速时点「测速」记录「加速前」；开启加速后点「测速」记录「加速后」并计算变化（降低多少 ms、快百分之几）。
+  - 点「一键加速」会自动先测加速前基准，hosts 写入生效后自动测加速后并给出平均延迟对比摘要。
+  - 支持输入任意自定义网址测速，「清空对比」一键重置记录。
 
 ## v1.0.2 修复
 
@@ -22,7 +29,7 @@
 
 ## 使用
 
-1. 下载 `GitHubDirect-v1.0.2-win64.zip` 并解压（保持 `GitHubDirect.exe` 与 `_internal` 同目录）。
+1. 下载 `GitHubDirect-v1.0.3-win64.zip` 并解压（保持 `GitHubDirect.exe` 与 `_internal` 同目录）。
 2. 双击 `GitHubDirect.exe`；点「一键加速」时可弹出 UAC，确认后写入 hosts（或右键以管理员身份运行）。
 3. 浏览器新开标签页/重启后访问 GitHub；不需要时点「停止加速」撤销 hosts 修改。
 
